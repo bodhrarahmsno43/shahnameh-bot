@@ -1,16 +1,162 @@
 
+"""
+بات تلگرام شاهنامه - نسخه ۲
+متغیرهای Railway:
+  BOT_TOKEN          (الزامی)
+  ANTHROPIC_API_KEY  (اختیاری؛ برای «سوال و پاسخ» و «نثر ساده»)
+  CLAUDE_MODEL       (اختیاری؛ پیش‌فرض claude-haiku-5-5)
+"""
+import html
 import os
+import time
+
 import httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
-                          ContextTypes)
+                          ContextTypes, MessageHandler, filters)
 
 API = "https://api.ganjoor.net/api"
 ROOT_URL = "/ferdousi/shahname"
-PAGE = 10
-MODES = {"a": "🎧 شاهنامه صوتی", "p": "📜 شاهنامه به شعر", "s": "📖 شاهنامه به نثر ساده"}
+PAGE = 8
+MODEL = os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5")
+
+LINE = "✦ ━━━━━━━ ❖ ━━━━━━━ ✦"
+MODES = {
+    "a": "🎧 ۞ شاهنامه صوتی",
+    "p": "📜 ۞ شاهنامه به شعر",
+    "s": "📖 ۞ شاهنامه به نثر ساده",
+    "q": "❓ ۞ پرسش و پاسخ",
+}
+KING_ICONS = ["👑", "⚔️", "🛡️", "🐉", "🏹", "🔥", "🦅", "🌙", "🏰", "🦁"]
+
+BIO = (
+    f"{LINE}\n"
+    "🌿 <b>حکیم ابوالقاسم فردوسی توسی</b> 🌿\n"
+    f"{LINE}\n\n"
+    "فردوسی، سخنور بزرگ ایران، حدود سال ۳۲۹ هجری قمری در روستای پاژ از توابع طوس "
+    "زاده شد. او نزدیک به سی سال از عمر خود را صرف سرودن شاهنامه کرد؛ حماسه‌ای "
+    "نزدیک به پنجاه هزار بیت که تاریخ و اسطوره‌های ایران را از کیومرث تا فروپاشی "
+    "ساسانیان روایت می‌کند و زبان پارسی را زنده نگه داشت.\n\n"
+    "<i>بسی رنج بردم در این سال سی\nعجم زنده کردم بدین پارسی</i>\n\n"
+    f"{LINE}\n"
+    "یک بخش را انتخاب کنید 👇"
+)
+
+def norm(t):
+    t = str(t)
+    for a, b in (("ي", "ی"), ("ك", "ک"), ("ة", "ه"), ("ؤ", "و"), ("أ", "ا"), ("إ", "ا"), ("پ", "ب")):
+        t = t.replace(a, b)
+    for ch in ("\u200c", " ", "ـ", "ً", "ٌ", "ٍ", "َ", "ُ", "ِ", "ّ", "ْ", "‌"):
+        t = t.replace(ch, "")
+    return t
 
 
+# فرهنگ‌نامه‌ی داخلی (بدون نیاز به هوش مصنوعی): ((کلیدواژه‌ها), پاسخ)
+GLOSSARY = [
+    (("رخش",), "رخش اسب افسانه‌ای رستم است؛ اسبی نیرومند و باهوش به رنگ سرخ‌وسفید که رستم او را از میان گله‌ای برگزید و در همه‌ی نبردها همراهش بود."),
+    (("شبدیز",), "شبدیز اسب سیاه‌رنگ و نامدار خسروپرویز، پادشاه ساسانی است."),
+    (("سیمرغ",), "سیمرغ پرنده‌ای اسطوره‌ای و دانا است که بر فراز البرز آشیان دارد. او زال را پرورد و بعدها در درمان زخم‌های رستم و راز کشتن اسفندیار راه نشان داد."),
+    (("زال", "دستان"), "زال پسر سام و پدر رستم است. موی او از زمان تولد سپید بود، پس سام او را رها کرد و سیمرغ او را بزرگ کرد. بعدها عاشق رودابه شد."),
+    (("رستم", "تهمتن"), "رستم بزرگ‌ترین پهلوان شاهنامه است؛ فرزند زال و رودابه و سوار بر رخش. او با دیوان، اژدها و دشمنان ایران جنگید و در «هفت‌خان» آزمون‌های سختی را گذراند."),
+    (("سهراب",), "سهراب پسر رستم و تهمینه است. او ناآگاهانه با پدرش جنگید و به دست او کشته شد؛ از غم‌انگیزترین داستان‌های شاهنامه."),
+    (("تهمینه",), "تهمینه دختر پادشاه سمنگان، همسر رستم و مادر سهراب است."),
+    (("گردآفرید",), "گردآفرید دختر گژدهم و دلاور دژ سپید است که در نبرد با سهراب شجاعت بسیار نشان داد."),
+    (("رودابه",), "رودابه دختر مهراب کابلی، همسر زال و مادر رستم است."),
+    (("سودابه",), "سودابه همسر کاووس است که به سیاوش دل بست، اما چون سیاوش نپذیرفت به او تهمت زد. سیاوش برای اثبات پاکی خود از آتش گذشت."),
+    (("سیاوش",), "سیاوش پسر پاک‌دل کاووس است. او برای اثبات بی‌گناهی از آتش گذشت، سپس به توران رفت و با فرنگیس ازدواج کرد، اما سرانجام به فرمان افراسیاب کشته شد."),
+    (("کیخسرو",), "کیخسرو پسر سیاوش و فرنگیس است. او با کمک گیو به ایران آمد، به پادشاهی رسید، انتقام پدر را از افراسیاب گرفت و در پایان ناپدید شد."),
+    (("افراسیاب",), "افراسیاب شاه توران و بزرگ‌ترین دشمن ایرانیان است که سیاوش را کشت و سرانجام به دست کیخسرو از میان رفت."),
+    (("گرسیوز",), "گرسیوز برادر افراسیاب است که با بدگویی از سیاوش، او را به کشته شدن رساند."),
+    (("پیران",), "پیران ویسه پهلوان و وزیر خردمند افراسیاب است که با وجود تورانی بودن، با ایرانیان مهربان بود و از سیاوش و کیخسرو نگهداری کرد."),
+    (("هومان",), "هومان پهلوان نامدار تورانی و برادر پیران است."),
+    (("ضحاک",), "ضحاک پادشاهی ستمگر است که از بوسه‌ی اهریمن دو مار بر شانه‌اش روییدند. او هزار سال بر ایران حکومت کرد و با قیام کاوه آهنگر و پادشاهی فریدون پایان یافت."),
+    (("کاوه",), "کاوه آهنگر مردی از مردم بود که علیه ستم ضحاک شورید. پیش‌بند چرمین او پرچم قیام و بعدها «درفش کاویانی» شد."),
+    (("درفشکاویان", "درفشکاویانی"), "درفش کاویانی پرچم ملی ایرانیان است که از پیش‌بند چرمین کاوه آهنگر ساخته شد و با گوهر آراسته گشت."),
+    (("فریدون",), "فریدون پادشاه دادگر ایران است که ضحاک را شکست داد و جهان را میان سه پسرش، سلم و تور و ایرج، بخش کرد."),
+    (("ایرج",), "ایرج کوچک‌ترین و مهربان‌ترین پسر فریدون است که ایران به او رسید. برادرانش سلم و تور از روی حسد او را کشتند."),
+    (("سلم", "تور"), "سلم و تور دو پسر بزرگ فریدون‌اند که از حسد، برادر کوچک‌تر خود ایرج را کشتند و منوچهر انتقام او را گرفت."),
+    (("منوچهر",), "منوچهر نوه‌ی ایرج است که انتقام او را از سلم و تور گرفت و در دوران او زال و رستم پدید آمدند."),
+    (("کیومرث",), "کیومرث نخستین پادشاه شاهنامه است که بر کوه نشست و جامه‌ی پلنگ پوشید و مردم را به فرهنگ و آیین آورد."),
+    (("هوشنگ",), "هوشنگ نوه‌ی کیومرث است که آتش را کشف کرد و جشن سده را بنیان نهاد."),
+    (("تهمورث",), "تهمورث ملقب به دیوبند است؛ دیوان را به بند کشید و به او نوشتن آموختند."),
+    (("جمشید",), "جمشید پادشاهی نامدار است که فنون زندگی و پیشه‌ها را به مردم آموخت و نوروز را بنا نهاد، اما با غرور خود فره‌ی ایزدی را از دست داد."),
+    (("فرهایزدی", "فره"), "فره‌ی ایزدی نیرویی آسمانی است که شایستگی پادشاهی را به شاه می‌دهد. وقتی شاه مغرور یا ستمگر شود، فره از او جدا می‌شود؛ چنان‌که از جمشید گسست."),
+    (("کاووس", "کاوس"), "کیکاووس پادشاه هوسباز ایران است که به مازندران لشکر کشید، اسیر و نابینا شد و رستم با گذشتن از هفت‌خان او را رهانید."),
+    (("هفتخان",), "هفت‌خان رستم هفت آزمون سخت است: نبرد با شیر، گذر از بیابان بی‌آب، کشتن اژدها، رویارویی با زن جادو، گرفتن اولاد، شکست ارژنگ دیو و در پایان کشتن دیو سپید."),
+    (("دیوسپید",), "دیو سپید نیرومندترین دیو مازندران است که رستم در هفتمین خان او را کشت؛ خون جگرش بینایی کاووس را بازگرداند."),
+    (("اکوان",), "اکوان دیو دیوی است که رستم او را از زمین بلند کرد و بر خاک کوبید."),
+    (("گیو",), "گیو پسر گودرز و پهلوان ایرانی است که کیخسرو را از توران به ایران آورد."),
+    (("گودرز",), "گودرز کشوادگان پهلوان کهنسال و دانای ایران و پدر گیو است."),
+    (("بیژن",), "بیژن پسر گیو است که عاشق منیژه شد، افراسیاب او را در چاهی زندانی کرد و رستم او را رهاند."),
+    (("منیژه",), "منیژه دختر افراسیاب است که دلباخته‌ی بیژن شد و در چاه با او همراه ماند."),
+    (("توس",), "توس سپهسالار ایران و پسر نوذر است."),
+    (("فرود",), "فرود پسر سیاوش و جریره است که به دست ایرانیان به ناحق کشته شد و کشته شدنش از غم‌های بزرگ شاهنامه است."),
+    (("سام",), "سام نریمان نیای رستم و پدر زال است."),
+    (("اسفندیار",), "اسفندیار شاهزاده‌ی روئین‌تن و پسر گشتاسب است که در نبرد با رستم، با تیر دوشاخه‌ی گز به چشم کشته شد."),
+    (("گشتاسب",), "گشتاسب پدر اسفندیار است که دین زرتشت را پذیرفت اما برای نگه‌داشتن تاج، پسرش را به نبرد با رستم فرستاد."),
+    (("بهمن",), "بهمن پسر اسفندیار است که برای خون پدر به خاندان رستم تاخت."),
+    (("اسکندر",), "اسکندر در شاهنامه پسر داراب و دختر فیلقوس است که بر ایران پادشاه شد و با داراب‌زاده دارا جنگید."),
+    (("اردشیربابکان", "اردشیر"), "اردشیر بابکان بنیانگذار سلسله‌ی ساسانی است که اردوان را شکست داد و ایران را دوباره یکپارچه کرد."),
+    (("بهرامگور",), "بهرام گور پادشاه ساسانی است که شکارچی ماهری بود و به شکار گور (گورخر) نام‌آور شد."),
+    (("انوشیروان", "نوشینروان"), "انوشیروان پادشاه دادگر ساسانی است که وزیر دانایش بزرگمهر بود و به عدالت شهرت دارد."),
+    (("بزرگمهر", "بوذرجمهر"), "بزرگمهر وزیر خردمند و فرزانه‌ی انوشیروان است که پاسخ‌های هوشمندانه‌اش در شاهنامه آمده است."),
+    (("خسروپرویز", "پرویز"), "خسروپرویز پادشاه ساسانی و صاحب اسب شبدیز است که عاشق شیرین بود."),
+    (("شیرین",), "شیرین همسر خسروپرویز است. نکته: داستان فرهاد و کوه‌کنی از نظامی گنجوی است و در شاهنامه نیامده."),
+    (("یزدگرد",), "یزدگرد سوم آخرین پادشاه ساسانی است که با حمله‌ی عرب‌ها شکست خورد و شاهنامه با پایان کار او به سر می‌رسد."),
+    (("فردوسی",), "حکیم ابوالقاسم فردوسی توسی (حدود ۳۲۹ تا ۴۱۱–۴۱۶ هجری قمری) سراینده‌ی شاهنامه است."),
+    (("شاهنامه",), "شاهنامه حماسه‌ی ملی ایران است که فردوسی در نزدیک به سی سال و حدود پنجاه هزار بیت سرود. آن را از کیومرث تا فروپاشی ساسانیان روایت می‌کند."),
+]
+GLOSS_N = [(tuple(norm(k) for k in keys), text) for keys, text in GLOSSARY]
+
+
+def find_answer(question):
+    qn = norm(question)
+    best, best_len = None, 0
+    for keys, text in GLOSS_N:
+        for k in keys:
+            if k in qn and len(k) > best_len:
+                best, best_len = text, len(k)
+    return best
+
+
+# بازگویی ساده‌ی پادشاهی‌ها: ((کلیدواژه‌های عنوان), نام, متن)
+KINGS_PROSE = [
+    (("کیومرث",), "کیومرث", "کیومرث نخستین پادشاه جهان بود. او بر کوه نشست، جامه‌ی پلنگ پوشید و مردم را گرد خود آورد و خوردن و پوشیدن و زندگی را به آنان آموخت. دیوی سیاه پسرش سیامک را کشت. نوه‌ی او، هوشنگ، با لشکری از جانوران و پریان به جنگ دیو رفت و انتقام گرفت."),
+    (("هوشنگ",), "هوشنگ", "هوشنگ روزی در کوه با سنگی به سنگ دیگر زد و جرقه‌ای پدید آمد؛ این‌گونه آتش کشف شد. او آتش را مقدس شمرد و جشن سده را بنیان گذاشت. همچنین آهن‌کاری، کشاورزی و رام کردن چهارپایان را به مردم آموخت."),
+    (("تهمورث",), "تهمورث", "تهمورث که به او دیوبند می‌گفتند، پشم و ریسندگی را به مردم یاد داد. او دیوان را به بند کشید و آنان برای رهایی، نوشتن را به او آموختند."),
+    (("جمشید",), "جمشید", "جمشید هفتصد سال پادشاه بود. در روزگار او ابزار جنگی، پارچه‌بافی، ساختمان‌سازی و دسته‌بندی مردم پدید آمد و روز نوروز بنا شد. اما او مغرور شد و خود را همتای خدا دانست. فره‌ی ایزدی از او جدا شد و ضحاک بر او پیروز گشت."),
+    (("ضحاک",), "ضحاک", "ضحاک جوانی عرب‌نژاد بود که اهریمن فریبش داد و بر دو شانه‌اش دو مار رویاند. غذای مارها مغز دو جوان بود و هر روز دو نفر قربانی می‌شدند. هزار سال ستم بر ایران گذشت تا کاوه‌ی آهنگر که فرزندانش کشته شده بودند، علیه او قیام کرد و فریدون را به پادشاهی رساند."),
+    (("فریدون",), "فریدون", "فریدون با یاری کاوه بر ضحاک پیروز شد و او را در کوه دماوند به بند کشید. سپس جهان را میان سه پسرش بخش کرد: ایران به ایرج، روم به سلم و توران به تور رسید. دو برادر بزرگ‌تر از حسد ایرج را کشتند و نوه‌ی او منوچهر انتقام گرفت."),
+    (("منوچهر",), "منوچهر", "منوچهر نوه‌ی ایرج بود و انتقام او را از سلم و تور گرفت. در روزگار او پهلوان بزرگ سام و پسرش زال دیده می‌شوند. زال با رودابه‌ی کابلی عاشق شد و از پیوندشان رستم زاده شد."),
+    (("نوذر",), "نوذر", "نوذر پسر منوچهر بود و شاهی ناتوان داشت. افراسیاب، شاه توران، به ایران تاخت و او را کشت. زال و پهلوانان ایرانی پس از آن زو را به پادشاهی رساندند."),
+    (("کیقباد", "کیقباد"), "کیقباد", "ایران در آشوب بود که رستم به فرمان زال به البرز رفت و کیقباد را به پادشاهی آورد. او نخستین شاه کیانی است و با کمک پهلوانان دشمنان توران را عقب راند."),
+    (("کاووس", "کاوس"), "کیکاووس", "کیکاووس شاهی هوسباز بود. به مازندران لشکر کشید، اسیر دیوان شد و بینایی‌اش را از دست داد. رستم از هفت‌خان گذشت و او را رهانید. در روزگار او داستان‌های سودابه و سیاوش و نبرد غم‌انگیز رستم و سهراب رخ می‌دهد."),
+    (("کیخسرو",), "کیخسرو", "کیخسرو پسر سیاوش بود که در توران به دنیا آمد. گیو او را به ایران آورد و او پادشاه شد. کیخسرو انتقام خون پدر را از افراسیاب گرفت. در پایان فرمانروایی، با دلی از دنیا بریده، به کوه رفت و ناپدید شد."),
+    (("لهراسب",), "لهراسب", "لهراسب پس از کیخسرو به پادشاهی رسید. او پس از سال‌ها فرمانروایی تاج را به پسرش گشتاسب سپرد و خود به گوشه‌گیری رفت."),
+    (("گشتاسب",), "گشتاسب", "در روزگار گشتاسب زرتشت دین خود را آورد و شاه آن را پذیرفت. اسفندیار روئین‌تن شاه را در جنگ با دشمنان یاری کرد، اما گشتاسب برای نگه‌داشتن تاج، او را به نبرد با رستم فرستاد. اسفندیار در این نبرد با تیر دوشاخه‌ی گز کشته شد."),
+    (("بهمن",), "بهمن", "بهمن پسر اسفندیار بود. او برای انتقام خون پدر به خاندان رستم لشکر کشید و در پایان پادشاهی را به دست گرفت."),
+    (("داراب", "دارا"), "داراب و دارا", "داراب و پس از او پسرش دارا پادشاه شدند. دارا با اسکندر که از نسل فیلقوس بود جنگید و از او شکست خورد، و اسکندر بر ایران چیره شد."),
+    (("اسکندر",), "اسکندر", "اسکندر پس از دارا بر ایران پادشاه شد. او به سفرهای دور رفت، سرزمین‌های بسیار دید و در شاهنامه با فرزانگی و دلاوری توصیف شده است."),
+    (("اشکانیان", "اشکانی"), "اشکانیان", "پس از اسکندر، دوران اشکانیان آمد. فردوسی این دوره را بسیار کوتاه آورده و پس از آن اردشیر بابکان سلسله‌ی ساسانی را بنیان گذاشت."),
+    (("اردشیربابکان", "اردشیر"), "اردشیر بابکان", "اردشیر بابکان در جوانی بر اردوان، آخرین شاه اشکانی، پیروز شد و پادشاهی ساسانی را بنیان نهاد. او ایران را دوباره یکپارچه کرد و دین و دادگری را برپا داشت."),
+    (("بهرامگور",), "بهرام گور", "بهرام گور شاهی شکارچی و بزمی بود. او در شکار گور (گورخر) مهارت داشت و داستان‌های بسیاری از شکار و بزم او گفته شده است."),
+    (("انوشیروان", "نوشینروان"), "انوشیروان", "انوشیروان به دادگری مشهور بود. وزیر فرزانه‌ی او بزرگمهر بود و پاسخ‌های هوشمندانه‌اش بسیار آمده است."),
+    (("خسروپرویز", "پرویز"), "خسروپرویز", "خسروپرویز با اسب شبدیز و همسرش شیرین شناخته می‌شود. او در دوره‌ای پرشکوه و سپس پرآشوب پادشاه بود."),
+    (("یزدگرد",), "یزدگرد", "یزدگرد سوم آخرین پادشاه ساسانی بود. با حمله‌ی عرب‌ها و نبرد قادسیه، ایران شکست خورد و شاهنامه با پایان کار او به پایان می‌رسد."),
+]
+KINGS_N = [(tuple(norm(k) for k in keys), name, text) for keys, name, text in KINGS_PROSE]
+
+
+def find_prose(title):
+    tn = norm(title)
+    for keys, name, text in KINGS_N:
+        if any(k in tn for k in keys):
+            return name, text
+    return None
+
+
+# ---------- ابزارها ----------
 async def get(path, **params):
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.get(f"{API}{path}", params=params)
@@ -23,6 +169,32 @@ async def root_cat_id():
     return data["cat"]["id"]
 
 
+async def ask_claude(system, user, max_tokens=900):
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    async with httpx.AsyncClient(timeout=90) as c:
+        r = await c.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                     "content-type": "application/json"},
+            json={"model": MODEL, "max_tokens": max_tokens, "system": system,
+                  "messages": [{"role": "user", "content": user}]},
+        )
+        r.raise_for_status()
+        return "".join(b.get("text", "") for b in r.json()["content"]).strip()
+
+
+def esc(t):
+    return html.escape(str(t))
+
+
+async def send_long(chat, text, **kw):
+    for i in range(0, len(text), 3800):
+        await chat.send_message(text[i:i + 3800], **kw)
+
+
+# ---------- منوها ----------
 def main_menu():
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(t, callback_data=f"m|{k}")] for k, t in MODES.items()]
@@ -30,22 +202,25 @@ def main_menu():
 
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("به بات شاهنامه خوش آمدید 🌹\nیک دسته را انتخاب کنید:",
+    ctx.user_data["qa"] = False
+    await update.message.reply_text(BIO, parse_mode=ParseMode.HTML,
                                     reply_markup=main_menu())
 
 
-def paged_keyboard(items, mode, page, cb_item, back):
-    start_i = page * PAGE
-    rows = [[InlineKeyboardButton(label, callback_data=cb_item(i))]
-            for label, i in items[start_i:start_i + PAGE]]
+def paged_keyboard(items, page, cb_item, back, icons=False):
+    s = page * PAGE
+    rows = []
+    for n, (label, i) in enumerate(items[s:s + PAGE]):
+        icon = KING_ICONS[(s + n) % len(KING_ICONS)] if icons else "🔹"
+        rows.append([InlineKeyboardButton(f"{icon} {label}", callback_data=cb_item(i))])
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton("◀️ قبلی", callback_data=f"{back}|{page-1}"))
-    if start_i + PAGE < len(items):
+    if s + PAGE < len(items):
         nav.append(InlineKeyboardButton("بعدی ▶️", callback_data=f"{back}|{page+1}"))
     if nav:
         rows.append(nav)
-    rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
+    rows.append([InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -54,68 +229,144 @@ async def show_cats(q, mode, page):
     data = await get(f"/ganjoor/cat/{cid}", poems="false")
     kids = sorted(data["cat"]["children"], key=lambda c: c.get("id"))
     items = [(c["title"], c["id"]) for c in kids]
-    kb = paged_keyboard(items, mode, page,
-                        cb_item=lambda i: f"c|{mode}|{i}|0",
-                        back=f"mp|{mode}")
-    await q.edit_message_text(f"{MODES[mode]}\nقسمت مورد نظر را انتخاب کنید:", reply_markup=kb)
+    kb = paged_keyboard(items, page, lambda i: f"c|{mode}|{i}|0", f"mp|{mode}", icons=True)
+    await q.edit_message_text(
+        f"{LINE}\n<b>{esc(MODES[mode])}</b>\nپادشاهی یا بخش مورد نظر را برگزینید:\n{LINE}",
+        parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def show_poems(q, mode, cat_id, page):
     data = await get(f"/ganjoor/cat/{cat_id}", poems="true")
+    if mode == "s":
+        found = find_prose(data["cat"]["title"])
+        if found:
+            name, text = found
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 فهرست پادشاهان", callback_data="m|s")],
+                [InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")]])
+            await q.edit_message_text(
+                f"{LINE}\n📖 <b>{esc(name)}</b>\n{LINE}\n\n{esc(text)}",
+                parse_mode=ParseMode.HTML, reply_markup=kb)
+            return
     poems = data["cat"]["poems"]
     items = [(p["title"], p["id"]) for p in poems]
-    kb = paged_keyboard(items, mode, page,
-                        cb_item=lambda i: f"o|{mode}|{i}",
-                        back=f"cp|{mode}|{cat_id}")
+    kb = paged_keyboard(items, page, lambda i: f"o|{mode}|{i}", f"cp|{mode}|{cat_id}")
     rows = list(kb.inline_keyboard)
-    rows.insert(-1, [InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data=f"m|{mode}")])
-    await q.edit_message_text(data["cat"]["title"], reply_markup=InlineKeyboardMarkup(rows))
+    rows.insert(-1, [InlineKeyboardButton("🔙 فهرست پادشاهان", callback_data=f"m|{mode}")])
+    await q.edit_message_text(
+        f"{LINE}\n👑 <b>{esc(data['cat']['title'])}</b>\n{LINE}",
+        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
 
 
-async def send_long(chat, text):
-    for i in range(0, len(text), 4000):
-        await chat.send_message(text[i:i + 4000])
-
-
+# ---------- محتوا ----------
 async def show_poem(q, mode, poem_id):
     chat = q.message.chat
     poem = await get(f"/ganjoor/poem/{poem_id}", recitations="true")
     title = poem["title"]
+    verses = [v["text"] for v in poem["verses"]]
 
     if mode == "p":
-        verses = [v["text"] for v in poem["verses"]]
-        lines = [f"{verses[i]}  ***  {verses[i+1]}" if i + 1 < len(verses) else verses[i]
+        lines = [f"{verses[i]}   ❖   {verses[i+1]}" if i + 1 < len(verses) else verses[i]
                  for i in range(0, len(verses), 2)]
-        await send_long(chat, f"📜 {title}\n\n" + "\n".join(lines))
+        await send_long(chat, f"📜 {title}\n{LINE}\n\n" + "\n".join(lines))
 
     elif mode == "a":
         recs = poem.get("recitations") or []
         if not recs:
-            await chat.send_message("برای این بخش فایل صوتی منتشرشده‌ای پیدا نشد.")
+            await chat.send_message("🎧 برای این بخش فایل صوتی منتشرشده‌ای پیدا نشد.")
         for r in recs[:3]:
             url = r.get("mp3Url")
             if url:
                 await chat.send_audio(url, title=title,
                                       performer=r.get("audioArtist", "گنجور"))
 
+    elif mode == "s":
+        await show_prose(chat, poem_id, title, verses)
+
+
+async def show_prose(chat, poem_id, title, verses):
+    os.makedirs("prose", exist_ok=True)
+    path = os.path.join("prose", f"{poem_id}.txt")
+    if os.path.exists(path):  # متن دست‌نویس یا ذخیره‌شده
+        with open(path, encoding="utf-8") as f:
+            body = f.read()
     else:
-        path = os.path.join("prose", f"{poem_id}.txt")
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as f:
-                await send_long(chat, f"📖 {title}\n\n" + f.read())
-        else:
-            await chat.send_message("نثر ساده‌ی این بخش هنوز اضافه نشده است.")
+        await chat.send_message("⏳ در حال نوشتن بازگویی ساده‌ی این بخش…")
+        text = "\n".join(verses[:300])
+        body = await ask_claude(
+            "تو راوی شاهنامه‌ی فردوسی هستی. ابیات داده‌شده را به نثر ساده و روان "
+            "فارسی امروزی بازگو کن. وفادار به همان داستان باش و رویداد یا نام "
+            "جدیدی اضافه نکن. حداکثر ۲۵۰ کلمه. فقط خود متن بازگویی را بنویس.",
+            text, max_tokens=900)
+        if not body:
+            await chat.send_message("نثر ساده‌ی این بخش هنوز آماده نیست.")
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        except OSError:
+            pass
+    await send_long(chat, f"📖 {title}\n{LINE}\n\n{body}\n\n"
+                          "(بازگویی ساده؛ برای متن اصلی دسته‌ی «شعر» را ببینید)")
 
 
+# ---------- پرسش و پاسخ ----------
+QA_SYSTEM = (
+    "تو دستیار آگاه شاهنامه‌ی فردوسی هستی. فقط درباره‌ی شاهنامه، فردوسی، "
+    "شخصیت‌ها، داستان‌ها و فرهنگ ایران باستان مرتبط با آن پاسخ بده. اگر سوال "
+    "نامرتبط بود مودبانه بگو فقط درباره‌ی شاهنامه می‌توانی کمک کنی. پاسخ ساده، "
+    "دقیق و حداکثر ۱۵۰ کلمه باشد. اگر مطمئن نیستی صادقانه بگو."
+)
+
+
+async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ctx.user_data.get("qa"):
+        await update.message.reply_text("برای شروع /start را بزنید 🌿")
+        return
+    now = time.time()
+    if now - ctx.user_data.get("last_q", 0) < 4:
+        await update.message.reply_text("لطفاً چند ثانیه صبر کنید ⏳")
+        return
+    ctx.user_data["last_q"] = now
+    question = update.message.text.strip()[:500]
+
+    try:
+        answer = await ask_claude(QA_SYSTEM, question, max_tokens=500)
+    except Exception:
+        answer = None
+    if not answer:  # بدون کلید: فرهنگ‌نامه‌ی داخلی
+        answer = find_answer(question)
+    if not answer:
+        answer = ("پاسخ این سوال را ندارم 🙏 می‌توانید درباره‌ی شخصیت‌ها (رستم، سیمرغ، "
+                  "زال، ضحاک، سیاوش و …) یا اسب‌ها و رویدادهای معروف بپرسید.")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")]])
+    await update.message.reply_text(f"❓ {esc(question)}\n{LINE}\n{esc(answer)}",
+                                    parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+# ---------- کلیک دکمه‌ها ----------
 async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     p = q.data.split("|")
     try:
         if p[0] == "home":
-            await q.edit_message_text("یک دسته را انتخاب کنید:", reply_markup=main_menu())
+            ctx.user_data["qa"] = False
+            await q.edit_message_text(BIO, parse_mode=ParseMode.HTML,
+                                      reply_markup=main_menu())
         elif p[0] == "m":
-            await show_cats(q, p[1], 0)
+            if p[1] == "q":
+                ctx.user_data["qa"] = True
+                kb = InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")]])
+                await q.edit_message_text(
+                    f"{LINE}\n❓ <b>پرسش و پاسخ</b>\n{LINE}\n\n"
+                    "هر پرسشی درباره‌ی شاهنامه دارید همین‌جا بنویسید.\n"
+                    "مثلاً: «رخش چیست؟» یا «چرا سهراب کشته شد؟»",
+                    parse_mode=ParseMode.HTML, reply_markup=kb)
+            else:
+                ctx.user_data["qa"] = False
+                await show_cats(q, p[1], 0)
         elif p[0] == "mp":
             await show_cats(q, p[1], int(p[2]))
         elif p[0] in ("c", "cp"):
@@ -130,6 +381,7 @@ def main():
     app = Application.builder().token(os.environ["BOT_TOKEN"]).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling()
 
 
