@@ -360,11 +360,150 @@ async def send_painting(chat, title):
         res = await fetch_painting(title)
         if res:
             data, name = res
-            await chat.send_photo(
-                io.BytesIO(data),
-                caption=f"🖼 نگارگری قدیمی از شاهنامه\n{name[:150]}\nمنبع: ویکی‌مدیا کامنز")
+            await chat.send_photo(io.BytesIO(data))
     except Exception:
         pass
+
+
+# ---------- ویکی‌پدیای فارسی (برای پرسش و خلاصه) ----------
+WIKI = "https://fa.wikipedia.org/w/api.php"
+
+
+async def wiki_extract(query, chars=800):
+    """مقدمه‌ی مرتبط‌ترین مقاله‌ی ویکی‌پدیای فارسی درباره‌ی شاهنامه را برمی‌گرداند."""
+    async with httpx.AsyncClient(timeout=25, headers=UA) as c:
+        r = await c.get(WIKI, params={
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": query, "gsrlimit": 4, "gsrnamespace": 0,
+            "prop": "extracts", "exintro": 1, "explaintext": 1, "exchars": chars})
+        r.raise_for_status()
+        pages = (r.json().get("query") or {}).get("pages") or {}
+    for pg in sorted(pages.values(), key=lambda x: x.get("index", 999)):
+        ex = (pg.get("extract") or "").strip()
+        if ex and any(w in ex for w in ("شاهنامه", "فردوسی")):
+            cut = max(ex.rfind("."), ex.rfind("؛"), ex.rfind("؟"))
+            if cut > 200:
+                ex = ex[:cut + 1]
+            return pg.get("title", ""), ex
+    return None
+
+
+# ---------- خواننده‌ی درجا (همه‌چیز در یک پیام ویرایش می‌شود) ----------
+POEM_CACHE = {}
+
+
+async def load_poem(poem_id):
+    if poem_id not in POEM_CACHE:
+        if len(POEM_CACHE) > 150:
+            POEM_CACHE.clear()
+        POEM_CACHE[poem_id] = await get(f"/ganjoor/poem/{poem_id}", recitations="true")
+    return POEM_CACHE[poem_id]
+
+
+def verse_pages(poem, limit=3000):
+    verses = [v["text"] for v in poem.get("verses", [])]
+    blocks = ["\n".join(verses[i:i + 2]) for i in range(0, len(verses), 2)]
+    pages, cur = [], ""
+    for b in blocks:
+        if cur and len(cur) + len(b) + 2 > limit:
+            pages.append(cur)
+            cur = ""
+        cur += ("\n\n" if cur else "") + b
+    if cur:
+        pages.append(cur)
+    return pages or ["(متنی برای این بخش پیدا نشد)"]
+
+
+async def prose_text(poem):
+    pid = poem.get("id")
+    title = poem.get("title", "")
+    os.makedirs("prose", exist_ok=True)
+    path = os.path.join("prose", f"{pid}.txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    verses = [v["text"] for v in poem.get("verses", [])]
+    if os.environ.get("ANTHROPIC_API_KEY") and verses:
+        try:
+            body = await ask_claude(
+                "تو راوی شاهنامه‌ی فردوسی هستی. ابیات داده‌شده را بخوان، داستان آن را "
+                "خلاصه کن و به نثر ساده و روان فارسی امروزی بنویس. فقط از همین ابیات "
+                "استفاده کن؛ رویداد یا نام جدیدی اضافه نکن. حداکثر ۲۵۰ کلمه. فقط خود "
+                "متن را بنویس.", "\n".join(verses[:300]), max_tokens=900)
+            if body:
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(body)
+                except OSError:
+                    pass
+                return body
+        except Exception:
+            pass
+    found = find_prose(poem.get("fullTitle") or title)
+    if found:
+        return f"خلاصه‌ی «{found[0]}»:\n{found[1]}"
+    try:
+        wk = await wiki_extract(f"{title} شاهنامه")
+        if wk:
+            return wk[1] + "\n\n(ویکی‌پدیا)"
+    except Exception:
+        pass
+    return None
+
+
+async def render_reader(mode, poem_id, page):
+    poem = await load_poem(poem_id)
+    title = poem.get("title", "")
+    pages = [""]
+    if mode == "p":
+        pages = verse_pages(poem)
+        page = max(0, min(page, len(pages) - 1))
+        text = f"📜 {title}\n{LINE}\n\n{pages[page]}"
+        if len(pages) > 1:
+            text += f"\n\n📄 صفحه {fa_digits(page + 1)} از {fa_digits(len(pages))}"
+    elif mode == "s":
+        body = await prose_text(poem) or "خلاصه‌ی ساده‌ی این بخش هنوز آماده نیست."
+        text = f"📖 {title}\n{LINE}\n\n{body[:3500]}"
+    else:
+        text = f"🎧 {title}\n{LINE}"
+    rows = []
+    if mode == "p" and len(pages) > 1:
+        nav = []
+        if page > 0:
+            nav.append(btn("◀️ صفحه قبل", f"r|p|{poem_id}|{page-1}", "primary"))
+        if page < len(pages) - 1:
+            nav.append(btn("صفحه بعد ▶️", f"r|p|{poem_id}|{page+1}", "primary"))
+        rows.append(nav)
+    labels = {"p": "📜 ابیات", "s": "📖 روایت نثری", "a": "🎧 آوای حماسه"}
+    rows.append([btn(labels[m], f"r|{m}|{poem_id}|0", "primary")
+                 for m in ("p", "s", "a") if m != mode])
+    nxt = (poem.get("next") or {}).get("id")
+    prv = (poem.get("previous") or {}).get("id")
+    sec = []
+    if prv:
+        sec.append(btn("⏮ قسمت قبل", f"r|{mode}|{prv}|0"))
+    if nxt:
+        sec.append(btn("⏭ قسمت بعد", f"r|{mode}|{nxt}|0", "primary"))
+    if sec:
+        rows.append(sec)
+    cat = poem.get("category") or poem.get("cat") or {}
+    cid = cat.get("id")
+    rows.append([btn("🔙 فهرست قسمت‌ها", f"cp|{mode}|{cid}|0" if cid else f"m|{mode}")])
+    rows.append([btn(HOME_LABEL, "home", "success")])
+    return text, InlineKeyboardMarkup(rows), poem
+
+
+async def send_recitations(chat, poem):
+    recs = poem.get("recitations") or []
+    sent = 0
+    for r in recs[:3]:
+        url = r.get("mp3Url")
+        if url:
+            await chat.send_audio(url, title=poem.get("title", ""),
+                                  performer=r.get("audioArtist", "گنجور"))
+            sent += 1
+    if not sent:
+        await chat.send_message("🎧 برای این بخش فایل صوتی منتشرشده‌ای پیدا نشد.")
 
 
 # ---------- منوها ----------
@@ -383,10 +522,7 @@ def reply_menu():
 
 async def send_home(chat, ctx, with_bottom_menu=False):
     ctx.user_data["qa"] = False
-    await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
-    if with_bottom_menu:
-        await chat.send_message("منوی همیشگی در پایین صفحه فعال شد 👇",
-                                reply_markup=reply_menu())
+    await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=reply_menu())
 
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -515,11 +651,12 @@ async def show_poems(q, mode, cat_id, page, with_image=False):
     data = await get(f"/ganjoor/cat/{cat_id}", poems="true")
     if with_image and page == 0:
         asyncio.create_task(send_painting(q.message.chat, data["cat"]["title"]))
-    if mode == "s":
+    if mode == "s" and with_image:
         found = find_prose(data["cat"]["title"])
         if found:
             name, text = found
             kb = InlineKeyboardMarkup([
+                [btn("📚 قسمت‌ها", f"cp|{mode}|{cat_id}|0", "primary")],
                 [await back_to_part(mode, cat_id)],
                 [btn("🏠 بازگشت به آغاز", "home", "success")]])
             await edit_or_send(q, 
@@ -528,7 +665,7 @@ async def show_poems(q, mode, cat_id, page, with_image=False):
             return
     poems = data["cat"]["poems"]
     items = [(p["title"], p["id"]) for p in poems]
-    kb = paged_keyboard(items, page, lambda i: f"o|{mode}|{i}", f"cp|{mode}|{cat_id}")
+    kb = paged_keyboard(items, page, lambda i: f"r|{mode}|{i}|0", f"cp|{mode}|{cat_id}")
     rows = list(kb.inline_keyboard)
     rows.insert(-1, [await back_to_part(mode, cat_id)])
     await edit_or_send(q, 
@@ -619,8 +756,7 @@ QA_SYSTEM = (
 def q_intro():
     kb = InlineKeyboardMarkup([[btn("🏠 بازگشت به آغاز", "home", "success")]])
     text = (f"{LINE}\n<b>{esc(MODES['q'])}</b>\n{LINE}\n\n"
-            "هر سوالی راجب شاهنامه دارید بپرسید.\n"
-            "مثلاً: «رخش چیست؟» یا «چرا سهراب کشته شد؟»")
+            "هر سوالی راجب شاهنامه دارید بپرسید.")
     return text, kb
 
 
@@ -658,7 +794,14 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         except Exception:
             answer = None
     if not answer:
-        try:                                # ۳) ابیات مرتبط از گنجور
+        try:                                # ۳) ویکی‌پدیای فارسی
+            wk = await wiki_extract(f"{question} شاهنامه")
+            if wk:
+                answer = wk[1] + "\n\n(ویکی‌پدیا)"
+        except Exception:
+            answer = None
+    if not answer:
+        try:                                # ۴) ابیات مرتبط از گنجور
             answer = await search_verses(question)
         except Exception:
             answer = None
@@ -694,8 +837,14 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await show_part_kings(q, p[1], p[2], int(p[3]))
         elif p[0] in ("c", "cp"):
             await show_poems(q, p[1], int(p[2]), int(p[3]), with_image=(p[0] == "c"))
-        elif p[0] == "o":
-            await show_poem(q, p[1], int(p[2]))
+        elif p[0] == "r":
+            mode, pid, page = p[1], int(p[2]), int(p[3])
+            if mode == "s" and not os.path.exists(os.path.join("prose", f"{pid}.txt")):
+                await edit_or_send(q, "⏳ در حال آماده‌سازی…")
+            text, kb, poem = await render_reader(mode, pid, page)
+            await edit_or_send(q, text, reply_markup=kb)
+            if mode == "a":
+                await send_recitations(q.message.chat, poem)
     except Exception as e:
         await q.message.chat.send_message(f"خطا در دریافت اطلاعات: {e}")
 
@@ -722,3 +871,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+ 
