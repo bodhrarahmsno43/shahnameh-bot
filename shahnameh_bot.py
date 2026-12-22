@@ -522,7 +522,13 @@ def reply_menu():
 
 async def send_home(chat, ctx, with_bottom_menu=False):
     ctx.user_data["qa"] = False
-    await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=reply_menu())
+    # منوی همیشگی پایین صفحه: با یک پیام موقت که بلافاصله پاک می‌شود (کیبورد می‌ماند)
+    try:
+        tmp = await chat.send_message("🌿", reply_markup=reply_menu())
+        await tmp.delete()
+    except Exception:
+        pass
+    await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
 
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -820,11 +826,8 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     p = q.data.split("|")
     try:
         if p[0] == "home":
-            try:
-                await q.message.delete()
-            except Exception:
-                pass
-            await send_home(q.message.chat, ctx)
+            ctx.user_data["qa"] = False
+            await edit_or_send(q, BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
         elif p[0] == "m":
             if p[1] == "q":
                 ctx.user_data["qa"] = True
@@ -871,4 +874,3 @@ def main():
 
 if __name__ == "__main__":
     main()
- 
