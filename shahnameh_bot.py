@@ -1,4 +1,3 @@
-
 """
 بات تلگرام شاهنامه - نسخه ۲
 متغیرهای Railway:
@@ -6,12 +5,14 @@
   ANTHROPIC_API_KEY  (اختیاری؛ برای «سوال و پاسخ» و «نثر ساده»)
   CLAUDE_MODEL       (اختیاری؛ پیش‌فرض claude-haiku-5-5)
 """
+import asyncio
 import html
 import os
 import time
 
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
+                      ReplyKeyboardMarkup, Update)
 from telegram.constants import ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
@@ -23,11 +24,34 @@ MODEL = os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5")
 
 LINE = "✦ ━━━━━━━ ❖ ━━━━━━━ ✦"
 MODES = {
-    "a": "🎧 ۞ شاهنامه صوتی",
-    "p": "📜 ۞ شاهنامه به شعر",
-    "s": "📖 ۞ شاهنامه به نثر ساده",
-    "q": "❓ ۞ پرسش و پاسخ",
+    "a": "🎧 آوای حماسه",
+    "p": "📜 گنجینه ابیات",
+    "s": "📖 روایت پارسی",
+    "q": "🧠 میدان دانایی",
 }
+DESCS = {
+    "a": "شاهنامه صوتی",
+    "p": "شعر شاهنامه",
+    "s": "خلاصه‌ی شاهنامه به صورت نثر ساده",
+    "q": "هر سوالی راجب شاهنامه دارید بپرسید",
+}
+STYLES = os.environ.get("BUTTON_STYLES", "1") == "1"
+
+
+def btn(text, data, style=None):
+    """دکمه‌ی شیشه‌ای؛ style: primary (آبی) | success (سبز) | danger (قرمز)"""
+    if style and STYLES:
+        return InlineKeyboardButton(text, callback_data=data, api_kwargs={"style": style})
+    return InlineKeyboardButton(text, callback_data=data)
+
+
+PART_INFO = {
+    "i": ("📜", "مقدمه و دیباچه", "primary"),
+    "m": ("🌙", "بخش اساطیری", "danger"),
+    "h": ("🛡️", "بخش پهلوانی", "primary"),
+    "t": ("🏛️", "بخش تاریخی", "primary"),
+}
+HOME_LABEL = "🏠 منوی اصلی"
 KING_ICONS = ["👑", "⚔️", "🛡️", "🐉", "🏹", "🔥", "🦅", "🌙", "🏰", "🦁"]
 
 BIO = (
@@ -40,7 +64,8 @@ BIO = (
     "ساسانیان روایت می‌کند و زبان پارسی را زنده نگه داشت.\n\n"
     "<i>بسی رنج بردم در این سال سی\nعجم زنده کردم بدین پارسی</i>\n\n"
     f"{LINE}\n"
-    "یک بخش را انتخاب کنید 👇"
+    + "\n".join(f"{MODES[k]} ◂ {DESCS[k]}" for k in ("a", "p", "s", "q"))
+    + "\n\nیک بخش را انتخاب کنید 👇"
 )
 
 def norm(t):
@@ -194,17 +219,42 @@ async def send_long(chat, text, **kw):
         await chat.send_message(text[i:i + 3800], **kw)
 
 
+async def send_blocks(chat, header, blocks, limit=3800):
+    """بیت‌ها را بدون بریدن وسط بیت، در چند پیام می‌فرستد."""
+    chunk = header
+    for b in blocks:
+        if len(chunk) + len(b) + 2 > limit:
+            await chat.send_message(chunk)
+            chunk = ""
+        chunk += ("\n\n" if chunk else "") + b
+    if chunk:
+        await chat.send_message(chunk)
+
+
 # ---------- منوها ----------
 def main_menu():
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton(t, callback_data=f"m|{k}")] for k, t in MODES.items()]
-    )
+    def b(k):
+        return btn(MODES[k], f"m|{k}", "primary")
+    return InlineKeyboardMarkup([[b("a"), b("p")], [b("s"), b("q")]])
+
+
+def reply_menu():
+    """منوی همیشگی پایین صفحه"""
+    return ReplyKeyboardMarkup(
+        [[MODES["a"], MODES["p"]], [MODES["s"], MODES["q"]], [HOME_LABEL]],
+        resize_keyboard=True, is_persistent=True)
+
+
+async def send_home(chat, ctx, with_bottom_menu=False):
+    ctx.user_data["qa"] = False
+    await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
+    if with_bottom_menu:
+        await chat.send_message("منوی همیشگی در پایین صفحه فعال شد 👇",
+                                reply_markup=reply_menu())
 
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    ctx.user_data["qa"] = False
-    await update.message.reply_text(BIO, parse_mode=ParseMode.HTML,
-                                    reply_markup=main_menu())
+    await send_home(update.message.chat, ctx, with_bottom_menu=True)
 
 
 def paged_keyboard(items, page, cb_item, back, icons=False):
@@ -212,7 +262,7 @@ def paged_keyboard(items, page, cb_item, back, icons=False):
     rows = []
     for n, (label, i) in enumerate(items[s:s + PAGE]):
         icon = KING_ICONS[(s + n) % len(KING_ICONS)] if icons else "🔹"
-        rows.append([InlineKeyboardButton(f"{icon} {label}", callback_data=cb_item(i))])
+        rows.append([btn(f"{icon} {label}", cb_item(i), "primary")])
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton("◀️ قبلی", callback_data=f"{back}|{page-1}"))
@@ -220,19 +270,109 @@ def paged_keyboard(items, page, cb_item, back, icons=False):
         nav.append(InlineKeyboardButton("بعدی ▶️", callback_data=f"{back}|{page+1}"))
     if nav:
         rows.append(nav)
-    rows.append([InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")])
+    rows.append([btn("🏠 بازگشت به آغاز", "home", "success")])
     return InlineKeyboardMarkup(rows)
 
 
-async def show_cats(q, mode, page):
-    cid = await root_cat_id()
-    data = await get(f"/ganjoor/cat/{cid}", poems="false")
-    kids = sorted(data["cat"]["children"], key=lambda c: c.get("id"))
-    items = [(c["title"], c["id"]) for c in kids]
-    kb = paged_keyboard(items, page, lambda i: f"c|{mode}|{i}|0", f"mp|{mode}", icons=True)
+STRUCT = {}
+_lock = asyncio.Lock()
+
+
+def fa_digits(n):
+    return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+
+def _find_idx(titles, keys):
+    for i, t in enumerate(titles):
+        tn = norm(t)
+        if any(norm(k) in tn for k in keys):
+            return i
+    return None
+
+
+async def build_structure():
+    """فهرست پادشاهان را می‌گیرد و به چهار بخش (مقدمه/اساطیری/پهلوانی/تاریخی) تقسیم می‌کند."""
+    if STRUCT.get("ready"):
+        return STRUCT
+    async with _lock:
+        if STRUCT.get("ready"):
+            return STRUCT
+        cid = await root_cat_id()
+        data = await get(f"/ganjoor/cat/{cid}", poems="false")
+        kids = sorted(data["cat"]["children"], key=lambda c: c.get("id"))
+        titles = [k["title"] for k in kids]
+        n = len(kids)
+        i_m = _find_idx(titles, ("کیومرث",))
+        i_h = _find_idx(titles, ("منوچهر",))
+        i_t = _find_idx(titles, ("داراب", "اسکندر"))
+        if None in (i_m, i_h, i_t) or not (i_m < i_h < i_t):
+            i_m, i_h, i_t = 0, max(1, n // 8), max(2, int(n * 0.6))
+        groups = {"i": kids[:i_m], "m": kids[i_m:i_h], "h": kids[i_h:i_t], "t": kids[i_t:]}
+        STRUCT["parts"] = {k: [(c["title"], c["id"]) for c in v] for k, v in groups.items()}
+        STRUCT["part_of"] = {c["id"]: k for k, v in groups.items() for c in v}
+        STRUCT["counts"] = {}
+        STRUCT["ready"] = True
+        asyncio.create_task(_fill_counts(groups))
+    return STRUCT
+
+
+async def _fill_counts(groups):
+    sem = asyncio.Semaphore(5)
+
+    async def one(c):
+        async with sem:
+            try:
+                d = await get(f"/ganjoor/cat/{c['id']}", poems="true")
+                return len(d["cat"].get("poems") or [])
+            except Exception:
+                return 0
+    for key, kids in groups.items():
+        counts = await asyncio.gather(*(one(c) for c in kids))
+        STRUCT["counts"][key] = sum(counts)
+
+
+async def parts_menu(mode):
+    st = await build_structure()
+    rows = []
+    for key in ("i", "m", "h", "t"):
+        if not st["parts"].get(key):
+            continue
+        icon, name, style = PART_INFO[key]
+        label = f"{icon} {name}"
+        cnt = st["counts"].get(key)
+        if cnt:
+            label += f" · {fa_digits(cnt)} قسمت"
+        if key == "m":
+            label += " ⭐ پیشنهادی"
+        rows.append([btn(label, f"pt|{mode}|{key}|0", style)])
+    rows.append([btn(HOME_LABEL, "home", "success")])
+    text = (f"{LINE}\n<b>{esc(MODES[mode])}</b>\n<i>{esc(DESCS[mode])}</i>\n\n"
+            f"بخش مورد نظر را برگزینید:\n{LINE}")
+    return text, InlineKeyboardMarkup(rows)
+
+
+async def show_cats(q, mode, page=0):
+    text, kb = await parts_menu(mode)
+    await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def show_part_kings(q, mode, part, page):
+    st = await build_structure()
+    icon, name, _ = PART_INFO[part]
+    kb = paged_keyboard(st["parts"][part], page, lambda i: f"c|{mode}|{i}|0",
+                        f"pt|{mode}|{part}", icons=True)
+    rows = list(kb.inline_keyboard)
+    rows.insert(-1, [btn("🔙 بخش‌ها", f"m|{mode}")])
     await q.edit_message_text(
-        f"{LINE}\n<b>{esc(MODES[mode])}</b>\nپادشاهی یا بخش مورد نظر را برگزینید:\n{LINE}",
-        parse_mode=ParseMode.HTML, reply_markup=kb)
+        f"{LINE}\n{icon} <b>{esc(name)}</b>\n<i>{esc(MODES[mode])} ◂ {esc(DESCS[mode])}</i>\n\n"
+        f"پادشاهی مورد نظر را برگزینید:\n{LINE}",
+        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def back_to_part(mode, cat_id):
+    st = await build_structure()
+    part = st["part_of"].get(cat_id)
+    return btn("🔙 فهرست پادشاهان", f"pt|{mode}|{part}|0" if part else f"m|{mode}")
 
 
 async def show_poems(q, mode, cat_id, page):
@@ -242,8 +382,8 @@ async def show_poems(q, mode, cat_id, page):
         if found:
             name, text = found
             kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 فهرست پادشاهان", callback_data="m|s")],
-                [InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")]])
+                [await back_to_part(mode, cat_id)],
+                [btn("🏠 بازگشت به آغاز", "home", "success")]])
             await q.edit_message_text(
                 f"{LINE}\n📖 <b>{esc(name)}</b>\n{LINE}\n\n{esc(text)}",
                 parse_mode=ParseMode.HTML, reply_markup=kb)
@@ -252,7 +392,7 @@ async def show_poems(q, mode, cat_id, page):
     items = [(p["title"], p["id"]) for p in poems]
     kb = paged_keyboard(items, page, lambda i: f"o|{mode}|{i}", f"cp|{mode}|{cat_id}")
     rows = list(kb.inline_keyboard)
-    rows.insert(-1, [InlineKeyboardButton("🔙 فهرست پادشاهان", callback_data=f"m|{mode}")])
+    rows.insert(-1, [await back_to_part(mode, cat_id)])
     await q.edit_message_text(
         f"{LINE}\n👑 <b>{esc(data['cat']['title'])}</b>\n{LINE}",
         parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
@@ -266,9 +406,8 @@ async def show_poem(q, mode, poem_id):
     verses = [v["text"] for v in poem["verses"]]
 
     if mode == "p":
-        lines = [f"{verses[i]}   ❖   {verses[i+1]}" if i + 1 < len(verses) else verses[i]
-                 for i in range(0, len(verses), 2)]
-        await send_long(chat, f"📜 {title}\n{LINE}\n\n" + "\n".join(lines))
+        blocks = ["\n".join(verses[i:i + 2]) for i in range(0, len(verses), 2)]
+        await send_blocks(chat, f"📜 {title}\n{LINE}", blocks)
 
     elif mode == "a":
         recs = poem.get("recitations") or []
@@ -294,9 +433,10 @@ async def show_prose(chat, poem_id, title, verses):
         await chat.send_message("⏳ در حال نوشتن بازگویی ساده‌ی این بخش…")
         text = "\n".join(verses[:300])
         body = await ask_claude(
-            "تو راوی شاهنامه‌ی فردوسی هستی. ابیات داده‌شده را به نثر ساده و روان "
-            "فارسی امروزی بازگو کن. وفادار به همان داستان باش و رویداد یا نام "
-            "جدیدی اضافه نکن. حداکثر ۲۵۰ کلمه. فقط خود متن بازگویی را بنویس.",
+            "تو راوی شاهنامه‌ی فردوسی هستی. ابیات داده‌شده را بخوان، داستان آن را "
+            "خلاصه کن و به نثر ساده و روان فارسی امروزی بنویس. فقط از همین ابیات "
+            "استفاده کن؛ رویداد یا نام جدیدی اضافه نکن. حداکثر ۲۵۰ کلمه. فقط خود "
+            "متن را بنویس.",
             text, max_tokens=900)
         if not body:
             await chat.send_message("نثر ساده‌ی این بخش هنوز آماده نیست.")
@@ -307,10 +447,27 @@ async def show_prose(chat, poem_id, title, verses):
         except OSError:
             pass
     await send_long(chat, f"📖 {title}\n{LINE}\n\n{body}\n\n"
-                          "(بازگویی ساده؛ برای متن اصلی دسته‌ی «شعر» را ببینید)")
+                          "(بازگویی ساده؛ برای متن اصلی «گنجینه ابیات» را ببینید)")
 
 
 # ---------- پرسش و پاسخ ----------
+async def search_verses(question):
+    """جست‌وجوی متن در شاهنامه‌ی گنجور؛ اگر نتیجه‌ای بود چند بیت مرتبط برمی‌گرداند."""
+    cid = await root_cat_id()
+    data = await get("/ganjoor/poems/search", term=question[:100], catId=cid,
+                     PageNumber=1, PageSize=3)
+    items = data if isinstance(data, list) else data.get("items", [])
+    out = []
+    for it in items[:3]:
+        text = it.get("excerpt") or it.get("text") or ""
+        title = it.get("fullTitle") or it.get("title") or ""
+        if text:
+            out.append(f"{text.strip()}\n— {title}")
+    if not out:
+        return None
+    return "ابیات مرتبط در شاهنامه:\n\n" + "\n\n".join(out)
+
+
 QA_SYSTEM = (
     "تو دستیار آگاه شاهنامه‌ی فردوسی هستی. فقط درباره‌ی شاهنامه، فردوسی، "
     "شخصیت‌ها، داستان‌ها و فرهنگ ایران باستان مرتبط با آن پاسخ بده. اگر سوال "
@@ -319,7 +476,31 @@ QA_SYSTEM = (
 )
 
 
+def q_intro():
+    kb = InlineKeyboardMarkup([[btn("🏠 بازگشت به آغاز", "home", "success")]])
+    text = (f"{LINE}\n<b>{esc(MODES['q'])}</b>\n{LINE}\n\n"
+            "هر سوالی راجب شاهنامه دارید بپرسید.\n"
+            "مثلاً: «رخش چیست؟» یا «چرا سهراب کشته شد؟»")
+    return text, kb
+
+
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    txt = (update.message.text or "").strip()
+    chat = update.message.chat
+    if txt == HOME_LABEL:
+        await send_home(chat, ctx)
+        return
+    for k, label in MODES.items():
+        if txt == label:
+            if k == "q":
+                ctx.user_data["qa"] = True
+                text, kb = q_intro()
+                await chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            else:
+                ctx.user_data["qa"] = False
+                text, kb = await parts_menu(k)
+                await chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            return
     if not ctx.user_data.get("qa"):
         await update.message.reply_text("برای شروع /start را بزنید 🌿")
         return
@@ -330,16 +511,21 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["last_q"] = now
     question = update.message.text.strip()[:500]
 
-    try:
-        answer = await ask_claude(QA_SYSTEM, question, max_tokens=500)
-    except Exception:
-        answer = None
-    if not answer:  # بدون کلید: فرهنگ‌نامه‌ی داخلی
-        answer = find_answer(question)
+    answer = find_answer(question)          # ۱) فرهنگ‌نامه‌ی داخلی
     if not answer:
-        answer = ("پاسخ این سوال را ندارم 🙏 می‌توانید درباره‌ی شخصیت‌ها (رستم، سیمرغ، "
-                  "زال، ضحاک، سیاوش و …) یا اسب‌ها و رویدادهای معروف بپرسید.")
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")]])
+        try:                                # ۲) هوش مصنوعی (اگر کلید باشد)
+            answer = await ask_claude(QA_SYSTEM, question, max_tokens=500)
+        except Exception:
+            answer = None
+    if not answer:
+        try:                                # ۳) ابیات مرتبط از گنجور
+            answer = await search_verses(question)
+        except Exception:
+            answer = None
+    if not answer:
+        answer = ("پاسخ این سوال را پیدا نکردم 🙏 اسم شخصیت یا رویداد را "
+                  "(مثلاً رستم، سیمرغ، ضحاک، سیاوش، هفت‌خان) در پرسش بیاورید.")
+    kb = InlineKeyboardMarkup([[btn("🏠 بازگشت به آغاز", "home", "success")]])
     await update.message.reply_text(f"❓ {esc(question)}\n{LINE}\n{esc(answer)}",
                                     parse_mode=ParseMode.HTML, reply_markup=kb)
 
@@ -357,18 +543,13 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         elif p[0] == "m":
             if p[1] == "q":
                 ctx.user_data["qa"] = True
-                kb = InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("🏠 بازگشت به آغاز", callback_data="home")]])
-                await q.edit_message_text(
-                    f"{LINE}\n❓ <b>پرسش و پاسخ</b>\n{LINE}\n\n"
-                    "هر پرسشی درباره‌ی شاهنامه دارید همین‌جا بنویسید.\n"
-                    "مثلاً: «رخش چیست؟» یا «چرا سهراب کشته شد؟»",
-                    parse_mode=ParseMode.HTML, reply_markup=kb)
+                text, kb = q_intro()
+                await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
             else:
                 ctx.user_data["qa"] = False
                 await show_cats(q, p[1], 0)
-        elif p[0] == "mp":
-            await show_cats(q, p[1], int(p[2]))
+        elif p[0] == "pt":
+            await show_part_kings(q, p[1], p[2], int(p[3]))
         elif p[0] in ("c", "cp"):
             await show_poems(q, p[1], int(p[2]), int(p[3]))
         elif p[0] == "o":
@@ -377,9 +558,21 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.message.chat.send_message(f"خطا در دریافت اطلاعات: {e}")
 
 
+async def post_init(app):
+    await app.bot.set_my_commands([
+        BotCommand("start", "آغاز و نمایش منوی اصلی 🌟"),
+        BotCommand("menu", "منوی اصلی 🏠"),
+    ])
+    try:
+        await build_structure()
+    except Exception:
+        pass
+
+
 def main():
-    app = Application.builder().token(os.environ["BOT_TOKEN"]).build()
-    app.add_handler(CommandHandler("start", start))
+    app = (Application.builder().token(os.environ["BOT_TOKEN"])
+           .post_init(post_init).build())
+    app.add_handler(CommandHandler(["start", "menu"], start))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling()
