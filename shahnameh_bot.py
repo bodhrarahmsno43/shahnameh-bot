@@ -522,12 +522,9 @@ def reply_menu():
 
 async def send_home(chat, ctx, with_bottom_menu=False):
     ctx.user_data["qa"] = False
-    # منوی همیشگی پایین صفحه: با یک پیام موقت که بلافاصله پاک می‌شود (کیبورد می‌ماند)
-    try:
-        tmp = await chat.send_message("🌿", reply_markup=reply_menu())
-        await tmp.delete()
-    except Exception:
-        pass
+    # منوی همیشگی پایین صفحه: روی یک خط تزئینی (پاک نمی‌شود، وگرنه کیبورد هم می‌رود)
+    if with_bottom_menu:
+        await chat.send_message(LINE, reply_markup=reply_menu())
     await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
 
 
