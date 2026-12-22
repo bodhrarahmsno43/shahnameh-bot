@@ -14,6 +14,7 @@ import httpx
 from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
                       ReplyKeyboardMarkup, Update)
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
@@ -55,17 +56,12 @@ HOME_LABEL = "🏠 منوی اصلی"
 KING_ICONS = ["👑", "⚔️", "🛡️", "🐉", "🏹", "🔥", "🦅", "🌙", "🏰", "🦁"]
 
 BIO = (
-    f"{LINE}\n"
-    "🌿 <b>حکیم ابوالقاسم فردوسی توسی</b> 🌿\n"
-    f"{LINE}\n\n"
-    "فردوسی، سخنور بزرگ ایران، حدود سال ۳۲۹ هجری قمری در روستای پاژ از توابع طوس "
-    "زاده شد. او نزدیک به سی سال از عمر خود را صرف سرودن شاهنامه کرد؛ حماسه‌ای "
-    "نزدیک به پنجاه هزار بیت که تاریخ و اسطوره‌های ایران را از کیومرث تا فروپاشی "
-    "ساسانیان روایت می‌کند و زبان پارسی را زنده نگه داشت.\n\n"
-    "<i>بسی رنج بردم در این سال سی\nعجم زنده کردم بدین پارسی</i>\n\n"
-    f"{LINE}\n"
-    + "\n".join(f"{MODES[k]} ◂ {DESCS[k]}" for k in ("a", "p", "s", "q"))
-    + "\n\nیک بخش را انتخاب کنید 👇"
+    "<b>به نام ایران، به نام فرهنگ و خرد؛</b>\n\n"
+    "به میراث پارس خوش آمدی؛\n"
+    "جایی که شکوهِ روزگاران کهن، در واژه‌ها زنده است و روایتِ نیاکان، "
+    "هنوز در گوشِ تاریخ طنین‌انداز.\n\n"
+    "اینجا، گذشته را می‌خوانیم تا ریشه‌های فردا را فراموش نکنیم.\n\n"
+    "<b>𓆩 میراث پارس؛ روایتِ جاودانگی 𓆪</b>"
 )
 
 def norm(t):
@@ -164,21 +160,48 @@ KINGS_PROSE = [
     (("داراب", "دارا"), "داراب و دارا", "داراب و پس از او پسرش دارا پادشاه شدند. دارا با اسکندر که از نسل فیلقوس بود جنگید و از او شکست خورد، و اسکندر بر ایران چیره شد."),
     (("اسکندر",), "اسکندر", "اسکندر پس از دارا بر ایران پادشاه شد. او به سفرهای دور رفت، سرزمین‌های بسیار دید و در شاهنامه با فرزانگی و دلاوری توصیف شده است."),
     (("اشکانیان", "اشکانی"), "اشکانیان", "پس از اسکندر، دوران اشکانیان آمد. فردوسی این دوره را بسیار کوتاه آورده و پس از آن اردشیر بابکان سلسله‌ی ساسانی را بنیان گذاشت."),
-    (("اردشیربابکان", "اردشیر"), "اردشیر بابکان", "اردشیر بابکان در جوانی بر اردوان، آخرین شاه اشکانی، پیروز شد و پادشاهی ساسانی را بنیان نهاد. او ایران را دوباره یکپارچه کرد و دین و دادگری را برپا داشت."),
+    (("اردشیربابکان", "اردشیرپاپکان"), "اردشیر بابکان", "اردشیر بابکان در جوانی بر اردوان، آخرین شاه اشکانی، پیروز شد و پادشاهی ساسانی را بنیان نهاد. او ایران را دوباره یکپارچه کرد و دین و دادگری را برپا داشت."),
     (("بهرامگور",), "بهرام گور", "بهرام گور شاهی شکارچی و بزمی بود. او در شکار گور (گورخر) مهارت داشت و داستان‌های بسیاری از شکار و بزم او گفته شده است."),
     (("انوشیروان", "نوشینروان"), "انوشیروان", "انوشیروان به دادگری مشهور بود. وزیر فرزانه‌ی او بزرگمهر بود و پاسخ‌های هوشمندانه‌اش بسیار آمده است."),
     (("خسروپرویز", "پرویز"), "خسروپرویز", "خسروپرویز با اسب شبدیز و همسرش شیرین شناخته می‌شود. او در دوره‌ای پرشکوه و سپس پرآشوب پادشاه بود."),
+    (("یزدگردبزهگر", "بزهگر"), "یزدگرد بزه‌گر", "یزدگرد بزه‌گر پدر بهرام گور بود. او شاهی سخت‌گیر شد و بر مردم ستم کرد. پسرش بهرام در حیره نزد منذر پرورش یافت. یزدگرد سرانجام به شکلی ناگهانی از دنیا رفت و بهرام به پادشاهی رسید."),
     (("یزدگرد",), "یزدگرد", "یزدگرد سوم آخرین پادشاه ساسانی بود. با حمله‌ی عرب‌ها و نبرد قادسیه، ایران شکست خورد و شاهنامه با پایان کار او به پایان می‌رسد."),
+]
+KINGS_PROSE += [
+    (("زو",), "زو", "زو پسر تهماسب، پس از نوذر پادشاه شد. روزگار او با خشکسالی و قحطی همراه بود و او با دادگری و آبادانی مردم را یاری کرد. در این دوره زال و پهلوانان ایران افراسیاب را از ایران راندند."),
+    (("گرشاسب", "گرشاسپ"), "گرشاسب", "گرشاسب پسر زو بود. او پس از پدر شاه شد و کوتاه‌زمانی فرمان راند. پس از او، رستم به فرمان زال کیقباد را از البرز آورد."),
+    (("ذوالاکتاف", "ذوالاکتاف"), "شاپور ذوالاکتاف", "شاپور ذوالاکتاف از کودکی شاه بود. چون عرب‌ها به ایران تاختند، او با لشکر به آنان حمله کرد و سران‌شان را سخت گوشمالی داد، برای همین «ذوالاکتاف» (شانه‌شکن) نام گرفت. سپس در روم گرفتار شد و با نیرنگ از بند گریخت."),
+    (("قباد",), "قباد", "قباد پدر انوشیروان است. در روزگار او مزدک پدید آمد و شاه آیین او را پذیرفت؛ سرانجام انوشیروان مزدک و پیروانش را از میان برد."),
+    (("پیروز",), "پیروز", "پیروز پادشاه ساسانی با خشنواز، شاه هیاطله، جنگید و در دام او افتاد و شکست خورد."),
+    (("بلاش",), "بلاش", "پس از پیروز، برادرش بلاش پادشاه شد و کوتاه‌زمانی فرمان راند."),
+    (("هرمزد",), "هرمزد", "هرمزد پسر انوشیروان بود. او با بزرگان ایران بدرفتاری کرد؛ بهرام چوبین، سپهبد او، به او شورید و آشوب در کشور درگرفت. سرانجام هرمزد را از میان برداشتند و خسروپرویز پادشاه شد."),
+    (("بهرامچوبین", "چوبین"), "بهرام چوبین", "بهرام چوبین سپهبد هرمزد بود که بر ترکان پیروز شد، اما از شاه دلگیر شد و شورید. خسروپرویز از ایران گریخت و با یاری قیصر روم دوباره به تخت بازگشت."),
+    (("شیرویه",), "شیرویه", "شیرویه پسر خسروپرویز است. او پدر را به زندان افکند و کشت و خود پادشاه شد، اما کوتاه‌زمانی فرمان راند."),
+    (("پوراندخت", "آزرمیدخت"), "پوراندخت و آزرمیدخت", "پوراندخت و آزرمیدخت دختران خسروپرویزند که در روزگار آشفته‌ی پایان ساسانیان بر تخت نشستند."),
+    (("اردشیر",), "اردشیر", "اردشیر از شاهان ساسانی است که پس از اردشیر بابکان در شاهنامه یاد می‌شود."),
+    (("شاپور",), "شاپور", "شاپور پسر اردشیر بابکان است و پس از پدر پادشاه شد؛ او راه پدر را در دادگری و آبادانی ادامه داد."),
 ]
 KINGS_N = [(tuple(norm(k) for k in keys), name, text) for keys, name, text in KINGS_PROSE]
 
 
 def find_prose(title):
     tn = norm(title)
+    if "بادشاهی" in tn:                  # (پ در norm به ب تبدیل می‌شود)
+        tn = tn.split("بادشاهی", 1)[1]
+    best = None                         # (موقعیت، -طول کلید، نام، متن)
     for keys, name, text in KINGS_N:
-        if any(k in tn for k in keys):
-            return name, text
-    return None
+        for k in keys:
+            if len(k) <= 2:
+                ok = tn == k
+                pos = 0
+            else:
+                pos = tn.find(k)
+                ok = pos >= 0
+            if ok:
+                cand = (pos, -len(k), name, text)
+                if best is None or cand[:2] < best[:2]:
+                    best = cand
+    return (best[2], best[3]) if best else None
 
 
 # ---------- ابزارها ----------
@@ -212,6 +235,15 @@ async def ask_claude(system, user, max_tokens=900):
 
 def esc(t):
     return html.escape(str(t))
+
+
+async def edit_or_send(q, text, **kw):
+    try:
+        await q.edit_message_text(text, **kw)
+    except BadRequest as e:
+        if "not modified" in str(e).lower():
+            return
+        await q.message.chat.send_message(text, **kw)
 
 
 async def send_long(chat, text, **kw):
@@ -353,7 +385,7 @@ async def parts_menu(mode):
 
 async def show_cats(q, mode, page=0):
     text, kb = await parts_menu(mode)
-    await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await edit_or_send(q, text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def show_part_kings(q, mode, part, page):
@@ -363,7 +395,7 @@ async def show_part_kings(q, mode, part, page):
                         f"pt|{mode}|{part}", icons=True)
     rows = list(kb.inline_keyboard)
     rows.insert(-1, [btn("🔙 بخش‌ها", f"m|{mode}")])
-    await q.edit_message_text(
+    await edit_or_send(q, 
         f"{LINE}\n{icon} <b>{esc(name)}</b>\n<i>{esc(MODES[mode])} ◂ {esc(DESCS[mode])}</i>\n\n"
         f"پادشاهی مورد نظر را برگزینید:\n{LINE}",
         parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
@@ -384,7 +416,7 @@ async def show_poems(q, mode, cat_id, page):
             kb = InlineKeyboardMarkup([
                 [await back_to_part(mode, cat_id)],
                 [btn("🏠 بازگشت به آغاز", "home", "success")]])
-            await q.edit_message_text(
+            await edit_or_send(q, 
                 f"{LINE}\n📖 <b>{esc(name)}</b>\n{LINE}\n\n{esc(text)}",
                 parse_mode=ParseMode.HTML, reply_markup=kb)
             return
@@ -393,7 +425,7 @@ async def show_poems(q, mode, cat_id, page):
     kb = paged_keyboard(items, page, lambda i: f"o|{mode}|{i}", f"cp|{mode}|{cat_id}")
     rows = list(kb.inline_keyboard)
     rows.insert(-1, [await back_to_part(mode, cat_id)])
-    await q.edit_message_text(
+    await edit_or_send(q, 
         f"{LINE}\n👑 <b>{esc(data['cat']['title'])}</b>\n{LINE}",
         parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
 
@@ -439,7 +471,9 @@ async def show_prose(chat, poem_id, title, verses):
             "متن را بنویس.",
             text, max_tokens=900)
         if not body:
-            await chat.send_message("نثر ساده‌ی این بخش هنوز آماده نیست.")
+            await chat.send_message(
+                "خلاصه‌ی ساده‌ی این بخش هنوز آماده نیست. برای خواندن متن اصلی، "
+                "«گنجینه ابیات» را ببینید.")
             return
         try:
             with open(path, "w", encoding="utf-8") as f:
@@ -537,14 +571,16 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     p = q.data.split("|")
     try:
         if p[0] == "home":
-            ctx.user_data["qa"] = False
-            await q.edit_message_text(BIO, parse_mode=ParseMode.HTML,
-                                      reply_markup=main_menu())
+            try:
+                await q.message.delete()
+            except Exception:
+                pass
+            await send_home(q.message.chat, ctx)
         elif p[0] == "m":
             if p[1] == "q":
                 ctx.user_data["qa"] = True
                 text, kb = q_intro()
-                await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+                await edit_or_send(q, text, parse_mode=ParseMode.HTML, reply_markup=kb)
             else:
                 ctx.user_data["qa"] = False
                 await show_cats(q, p[1], 0)
