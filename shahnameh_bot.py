@@ -7,6 +7,7 @@
 """
 import asyncio
 import html
+import io
 import os
 import time
 
@@ -263,6 +264,109 @@ async def send_blocks(chat, header, blocks, limit=3800):
         await chat.send_message(chunk)
 
 
+# ---------- نگارگری‌های قدیمی شاهنامه (ویکی‌مدیا کامنز) ----------
+COMMONS = "https://commons.wikimedia.org/w/api.php"
+UA = {"User-Agent": "ShahnamehTelegramBot/1.0 (educational Telegram bot)"}
+PAINT_CACHE = {}
+
+# ((کلیدواژه‌های فارسی عنوان), نام انگلیسی برای جست‌وجو)
+PAINT_EN = [
+    (("کیومرث",), "Kayumars"), (("هوشنگ",), "Hushang"), (("تهمورث",), "Tahmuras"),
+    (("جمشید",), "Jamshid"), (("ضحاک",), "Zahhak"), (("فریدون",), "Faridun"),
+    (("ایرج",), "Iraj"), (("منوچهر",), "Manuchihr"), (("نوذر",), "Nowzar"),
+    (("زال",), "Zal"), (("رودابه",), "Rudaba"), (("رستم",), "Rustam"),
+    (("سهراب",), "Sohrab"), (("کیقباد",), "Kay Qubad"), (("کاووس", "کاوس"), "Kay Kavus"),
+    (("سیاوش",), "Siyavush"), (("کیخسرو",), "Kay Khusrau"), (("افراسیاب",), "Afrasiab"),
+    (("بیژن", "منیژه"), "Bizhan Manizha"), (("لهراسب",), "Luhrasp"),
+    (("گشتاسب",), "Gushtasp"), (("اسفندیار",), "Isfandiyar"), (("بهمن",), "Bahman"),
+    (("داراب", "دارا"), "Darab"), (("اسکندر",), "Iskandar"),
+    (("اردشیربابکان", "اردشیر"), "Ardashir"), (("شاپور",), "Shapur"),
+    (("بهرامگور",), "Bahram Gur"), (("بهرامچوبین", "چوبین"), "Bahram Chubin"),
+    (("انوشیروان", "نوشینروان"), "Anushirvan"), (("خسروپرویز", "پرویز"), "Khusrau Parviz"),
+    (("شیرین",), "Shirin"), (("شیرویه",), "Shiruya"), (("یزدگرد",), "Yazdgird"),
+    (("قباد",), "Qubad"), (("هرمزد",), "Hurmuzd"), (("سیمرغ",), "Simurgh"),
+    (("کاوه",), "Kawa"), (("هفتخان",), "Haft Khan Rustam"),
+]
+PAINT_EN_N = [(tuple(norm(k) for k in keys), en) for keys, en in PAINT_EN]
+
+
+def paint_queries(title):
+    tn = norm(title)
+    if "بادشاهی" in tn:
+        tn = tn.split("بادشاهی", 1)[1]
+    best = None
+    for keys, en in PAINT_EN_N:
+        for k in keys:
+            pos = tn.find(k)
+            if pos >= 0:
+                cand = (pos, -len(k), en)
+                if best is None or cand[:2] < best[:2]:
+                    best = cand
+    qs = []
+    if best:
+        qs += [f"Shahnameh {best[2]}", f"Shahnama {best[2]}", f"Shah Tahmasp {best[2]}"]
+    qs.append("Shahnameh miniature")
+    return qs
+
+
+def parse_commons(data):
+    """از پاسخ API فقط تصویرهای بدون حق نشر (مالکیت عمومی) و مرتبط با شاهنامه را برمی‌گرداند."""
+    pages = (data.get("query") or {}).get("pages") or {}
+    out = []
+    for pg in sorted(pages.values(), key=lambda x: x.get("index", 999)):
+        info = (pg.get("imageinfo") or [{}])[0]
+        mime = info.get("mime", "")
+        if mime not in ("image/jpeg", "image/png"):
+            continue
+        lic = ((info.get("extmetadata") or {}).get("LicenseShortName") or {}).get("value", "").lower()
+        if not ("public domain" in lic or lic.startswith("pd") or "cc0" in lic):
+            continue
+        title = pg.get("title", "")
+        if not any(w in title.lower() for w in ("shah", "firdaus", "ferdow", "firdow")):
+            continue
+        url = info.get("thumburl") or info.get("url")
+        if url:
+            out.append((url, title.replace("File:", "").rsplit(".", 1)[0]))
+    return out
+
+
+async def fetch_painting(title):
+    key = tuple(paint_queries(title))
+    if key in PAINT_CACHE:
+        return PAINT_CACHE[key]
+    result = None
+    async with httpx.AsyncClient(timeout=40, headers=UA, follow_redirects=True) as c:
+        for qtext in key:
+            r = await c.get(COMMONS, params={
+                "action": "query", "format": "json", "generator": "search",
+                "gsrnamespace": 6, "gsrlimit": 12, "gsrsearch": qtext,
+                "prop": "imageinfo", "iiprop": "url|mime|extmetadata", "iiurlwidth": 1000})
+            r.raise_for_status()
+            found = parse_commons(r.json())
+            if found:
+                url, name = found[0]
+                img = await c.get(url)
+                img.raise_for_status()
+                if len(img.content) < 9_000_000:
+                    result = (img.content, name)
+                    break
+    PAINT_CACHE[key] = result
+    return result
+
+
+async def send_painting(chat, title):
+    """نگارگری قدیمی مرتبط را (در صورت پیدا شدن) می‌فرستد؛ در صورت هر مشکلی بی‌صدا رد می‌شود."""
+    try:
+        res = await fetch_painting(title)
+        if res:
+            data, name = res
+            await chat.send_photo(
+                io.BytesIO(data),
+                caption=f"🖼 نگارگری قدیمی از شاهنامه\n{name[:150]}\nمنبع: ویکی‌مدیا کامنز")
+    except Exception:
+        pass
+
+
 # ---------- منوها ----------
 def main_menu():
     def b(k):
@@ -407,8 +511,10 @@ async def back_to_part(mode, cat_id):
     return btn("🔙 فهرست پادشاهان", f"pt|{mode}|{part}|0" if part else f"m|{mode}")
 
 
-async def show_poems(q, mode, cat_id, page):
+async def show_poems(q, mode, cat_id, page, with_image=False):
     data = await get(f"/ganjoor/cat/{cat_id}", poems="true")
+    if with_image and page == 0:
+        asyncio.create_task(send_painting(q.message.chat, data["cat"]["title"]))
     if mode == "s":
         found = find_prose(data["cat"]["title"])
         if found:
@@ -587,7 +693,7 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         elif p[0] == "pt":
             await show_part_kings(q, p[1], p[2], int(p[3]))
         elif p[0] in ("c", "cp"):
-            await show_poems(q, p[1], int(p[2]), int(p[3]))
+            await show_poems(q, p[1], int(p[2]), int(p[3]), with_image=(p[0] == "c"))
         elif p[0] == "o":
             await show_poem(q, p[1], int(p[2]))
     except Exception as e:
