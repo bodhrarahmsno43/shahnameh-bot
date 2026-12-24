@@ -13,7 +13,7 @@ import time
 
 import httpx
 from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup,
-                      ReplyKeyboardMarkup, Update)
+                      ReplyKeyboardMarkup, ReplyKeyboardRemove, Update)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -40,6 +40,7 @@ DESCS = {
     "h": "آموزش کار با بات",
 }
 STYLES = os.environ.get("BUTTON_STYLES", "1") == "1"
+BOTTOM_MENU = os.environ.get("BOTTOM_MENU", "0") == "1"   # منوی همیشگی پایین صفحه (پیش‌فرض خاموش)
 
 
 def btn(text, data, style=None):
@@ -526,7 +527,8 @@ async def send_home(chat, ctx, with_bottom_menu=False):
     ctx.user_data["qa"] = False
     # منوی همیشگی پایین صفحه: روی یک خط تزئینی (پاک نمی‌شود، وگرنه کیبورد هم می‌رود)
     if with_bottom_menu:
-        await chat.send_message(LINE, reply_markup=reply_menu())
+        await chat.send_message(
+            LINE, reply_markup=reply_menu() if BOTTOM_MENU else ReplyKeyboardRemove())
     await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
 
 
@@ -765,7 +767,7 @@ HELP = (
     "مسیر همیشه این است: <b>دسته ← بخش ← پادشاه ← قسمت</b>. "
     "دستورهای /start و /menu هم منو را دوباره باز می‌کنند.\n\n"
     "🎧 <b>آوای حماسه</b>\nشاهنامه‌ی صوتی. قسمت را که باز کنید، "
-    "فایل خوانش‌ها (از گنجور) برایتان فرستاده می‌شود.\n\n"
+    "فایل خوانش‌ها برایتان فرستاده می‌شود.\n\n"
     "📜 <b>گنجینه ابیات</b>\nمتن شعر شاهنامه؛ هر بیت در دو سطر زیر هم. "
     "شعرهای بلند صفحه‌صفحه است (◀️ صفحه قبل / صفحه بعد ▶️).\n\n"
     "📖 <b>روایت پارسی</b>\nخلاصه‌ی شاهنامه به نثر ساده. روی پادشاهان خلاصه‌ی "
