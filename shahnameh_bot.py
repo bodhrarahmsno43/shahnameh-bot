@@ -30,12 +30,14 @@ MODES = {
     "p": "📜 گنجینه ابیات",
     "s": "📖 روایت پارسی",
     "q": "🧠 میدان دانایی",
+    "h": "🧭 راهنما",
 }
 DESCS = {
     "a": "شاهنامه صوتی",
     "p": "شعر شاهنامه",
     "s": "خلاصه‌ی شاهنامه به صورت نثر ساده",
     "q": "هر سوالی راجب شاهنامه دارید بپرسید",
+    "h": "آموزش کار با بات",
 }
 STYLES = os.environ.get("BUTTON_STYLES", "1") == "1"
 
@@ -510,13 +512,13 @@ async def send_recitations(chat, poem):
 def main_menu():
     def b(k):
         return btn(MODES[k], f"m|{k}", "primary")
-    return InlineKeyboardMarkup([[b("a"), b("p")], [b("s"), b("q")]])
+    return InlineKeyboardMarkup([[b("a"), b("p")], [b("s"), b("q")], [b("h")]])
 
 
 def reply_menu():
     """منوی همیشگی پایین صفحه"""
     return ReplyKeyboardMarkup(
-        [[MODES["a"], MODES["p"]], [MODES["s"], MODES["q"]], [HOME_LABEL]],
+        [[MODES["a"], MODES["p"]], [MODES["s"], MODES["q"]], [MODES["h"]]],
         resize_keyboard=True, is_persistent=True)
 
 
@@ -756,6 +758,37 @@ QA_SYSTEM = (
 )
 
 
+HELP = (
+    f"{LINE}\n🧭 <b>راهنمای بات شاهنامه</b>\n{LINE}\n\n"
+    "<b>چطور کار کنم؟</b>\n"
+    "یکی از دکمه‌های منو را بزنید؛ همه‌چیز در همین یک پیام عوض می‌شود. "
+    "مسیر همیشه این است: <b>دسته ← بخش ← پادشاه ← قسمت</b>. "
+    "دستورهای /start و /menu هم منو را دوباره باز می‌کنند.\n\n"
+    "🎧 <b>آوای حماسه</b>\nشاهنامه‌ی صوتی. قسمت را که باز کنید، "
+    "فایل خوانش‌ها (از گنجور) برایتان فرستاده می‌شود.\n\n"
+    "📜 <b>گنجینه ابیات</b>\nمتن شعر شاهنامه؛ هر بیت در دو سطر زیر هم. "
+    "شعرهای بلند صفحه‌صفحه است (◀️ صفحه قبل / صفحه بعد ▶️).\n\n"
+    "📖 <b>روایت پارسی</b>\nخلاصه‌ی شاهنامه به نثر ساده. روی پادشاهان خلاصه‌ی "
+    "آماده دارد و زیر هر قسمت هم دکمه‌ی «روایت نثری» هست.\n\n"
+    "🧠 <b>میدان دانایی</b>\nپرسش و پاسخ: هر سوالی درباره‌ی شاهنامه، "
+    "شخصیت‌ها و داستان‌ها را بنویسید و بفرستید.\n\n"
+    "<b>بخش‌های شاهنامه</b>\n"
+    "📜 مقدمه و دیباچه: آغاز کتاب و ستایش‌ها\n"
+    "🌙 اساطیری ⭐: از کیومرث تا پیش از منوچهر (برای شروع بهترین جاست)\n"
+    "🛡️ پهلوانی: از منوچهر تا پیش از داراب؛ دوران رستم و سهراب و سیاوش\n"
+    "🏛️ تاریخی: از داراب و اسکندر تا یزدگرد، آخرین شاه ساسانی\n\n"
+    "<b>دکمه‌های داخل هر قسمت</b>\n"
+    "◀️ ▶️ صفحه قبل و بعد  |  ⏮ ⏭ قسمت قبل و بعد\n"
+    "🔙 بازگشت به فهرست  |  🏠 منوی اصلی\n\n"
+    "🖼 با باز کردن هر پادشاه، در صورت وجود یک نگارگری قدیمی شاهنامه هم نمایش داده می‌شود."
+)
+
+
+def help_view():
+    kb = InlineKeyboardMarkup([[btn(HOME_LABEL, "home", "success")]])
+    return HELP, kb
+
+
 def q_intro():
     kb = InlineKeyboardMarkup([[btn("🏠 بازگشت به آغاز", "home", "success")]])
     text = (f"{LINE}\n<b>{esc(MODES['q'])}</b>\n{LINE}\n\n"
@@ -771,7 +804,11 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     for k, label in MODES.items():
         if txt == label:
-            if k == "q":
+            if k == "h":
+                ctx.user_data["qa"] = False
+                text, kb = help_view()
+                await chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            elif k == "q":
                 ctx.user_data["qa"] = True
                 text, kb = q_intro()
                 await chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb)
@@ -826,7 +863,11 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             ctx.user_data["qa"] = False
             await edit_or_send(q, BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
         elif p[0] == "m":
-            if p[1] == "q":
+            if p[1] == "h":
+                ctx.user_data["qa"] = False
+                text, kb = help_view()
+                await edit_or_send(q, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            elif p[1] == "q":
                 ctx.user_data["qa"] = True
                 text, kb = q_intro()
                 await edit_or_send(q, text, parse_mode=ParseMode.HTML, reply_markup=kb)
