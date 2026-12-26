@@ -8,6 +8,7 @@
 import asyncio
 import html
 import io
+import json
 import os
 import time
 
@@ -532,7 +533,58 @@ async def send_home(chat, ctx, with_bottom_menu=False):
     await chat.send_message(BIO, parse_mode=ParseMode.HTML, reply_markup=main_menu())
 
 
+# ---------- آمار کاربران ----------
+DATA_DIR = os.environ.get("DATA_DIR", "data")
+USERS_FILE = os.path.join(DATA_DIR, "users.json")
+ADMIN_ID = os.environ.get("ADMIN_ID", "").strip()
+
+
+def load_users():
+    try:
+        with open(USERS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_users(users):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(USERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(users, f)
+    except OSError:
+        pass
+
+
+async def track_user(update, ctx):
+    """فقط شناسه‌ی عددی و زمان اولین ورود ذخیره می‌شود (بدون اسم و اطلاعات دیگر)."""
+    uid = str(update.effective_user.id)
+    users = load_users()
+    if uid not in users:
+        users[uid] = int(time.time())
+        save_users(users)
+        if ADMIN_ID:
+            try:
+                await ctx.bot.send_message(
+                    ADMIN_ID, f"👤 یک کاربر جدید وارد بات شد\nتعداد کل: {fa_digits(len(users))}")
+            except Exception:
+                pass
+
+
+async def stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ADMIN_ID or str(update.effective_user.id) != ADMIN_ID:
+        return
+    users = load_users()
+    now = time.time()
+    day = sum(1 for t in users.values() if now - t < 86400)
+    week = sum(1 for t in users.values() if now - t < 7 * 86400)
+    await update.message.reply_text(
+        f"📊 آمار بات\n\nکل کاربران: {fa_digits(len(users))}\n"
+        f"۲۴ ساعت گذشته: {fa_digits(day)}\nهفت روز گذشته: {fa_digits(week)}")
+
+
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await track_user(update, ctx)
     await send_home(update.message.chat, ctx, with_bottom_menu=True)
 
 
@@ -907,6 +959,7 @@ def main():
     app = (Application.builder().token(os.environ["BOT_TOKEN"])
            .post_init(post_init).build())
     app.add_handler(CommandHandler(["start", "menu"], start))
+    app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling()
